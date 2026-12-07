@@ -338,6 +338,10 @@ body{height:100%;font-family:Meiryo,'Hiragino Kaku Gothic ProN',sans-serif;font-
     <div class="mt16 hidden" id="cat-save-wrap">
       <button class="btn btns" id="btn-cat-save">保存</button>
     </div>
+    <div class="mt16 hidden" id="cat-recat-wrap">
+      <p style="font-size:12px;color:var(--sub);margin-bottom:8px">カテゴリをタップすると変更できます（履歴に自動保存）</p>
+      <button class="btn btno" id="btn-recat">現在のルールで再分類</button>
+    </div>
   </section>
 
   <!-- 履歴画面 -->
@@ -346,6 +350,12 @@ body{height:100%;font-family:Meiryo,'Hiragino Kaku Gothic ProN',sans-serif;font-
       <button class="segb on" data-histseg="cashflow">入出金</button>
       <button class="segb" data-histseg="kakeibo">家計簿</button>
     </div>
+    <div class="card hidden" id="trend-card"><div class="cb">
+      <p class="stitle" style="margin-top:0">カテゴリ別 金額推移</p>
+      <select class="monthsel" id="trend-cat-sel"></select>
+      <svg id="trend-svg" width="100%" viewBox="0 0 320 180" style="display:block"></svg>
+      <p id="trend-cap" style="font-size:13px;color:var(--sub);text-align:center;margin-top:4px;min-height:18px">棒をタップすると金額を表示</p>
+    </div></div>
     <div class="empty hidden" id="hist-empty">
       <div class="ei">&#128196;</div>
       <p>保存された履歴がありません</p>
@@ -635,8 +645,11 @@ body{height:100%;font-family:Meiryo,'Hiragino Kaku Gothic ProN',sans-serif;font-
 var SK = { SET:'kb_settings', IN:'kb_input', HIST:'kb_history', CATS:'kb_cats', RULES:'kb_rules', MODE:'kb_mode', BONUS:'kb_bonus' };
 
 var _confirmCb=null;
-function confirmDel(cb){
+function confirmDel(cb,msg,okLabel){
   _confirmCb=cb;
+  // 文言は呼び出しごとに設定（省略時は削除用）
+  var m=el('confirm-msg');if(m)m.textContent=msg||'削除しますか？';
+  var o=el('confirm-ok');if(o)o.textContent=okLabel||'削除';
   var mo=el('confirm-modal');if(mo)mo.classList.add('op');
 }
 function initConfirmModal(){
@@ -1080,6 +1093,15 @@ function saveKakeiboToHistory(ym,data){
     localStorage.setItem(SK.HIST,JSON.stringify(h));
   }catch(ex){}
 }
+// 履歴月の明細（カテゴリ変更後）を書き戻す。保存日時は保持する
+function updateKakeiboTxns(ym,txns){
+  try{
+    var h=getHistory();var k=findIdx(h,ym);
+    if(k<0||!h[k].kakeibo)return;
+    h[k].kakeibo.txns=txns;
+    localStorage.setItem(SK.HIST,JSON.stringify(h));
+  }catch(ex){}
+}
 function findIdx(arr,ym){ for(var i=0;i<arr.length;i++)if(arr[i].yearMonth===ym)return i; return -1; }
 function merge(obj,def){ var r={}; for(var k in def)r[k]=def[k]; for(var k in obj)r[k]=obj[k]; return r; }
 
@@ -1272,7 +1294,7 @@ function summarize(txns,husbName){
 function yen(n){ return Math.round(n).toLocaleString()+'円'; }
 
 // ===== アプリ =====
-var ST={amex:null,jcb:null,result:null,txns:[],catTxns:[],catMonth:null,cateditTxn:null,seg:'all',histSeg:'cashflow',saveType:'cashflow',pendingMode:null};
+var ST={amex:null,jcb:null,result:null,txns:[],catTxns:[],catMonth:null,cateditTxn:null,seg:'all',histSeg:'cashflow',trendCat:'',saveType:'cashflow',pendingMode:null};
 var SCREEN_TITLES={input:'ホーム',result:'入出金',cat:'家計簿',hist:'履歴',bonus:'ボーナス管理',set:'設定'};
 var COLORS=['#4285f4','#ea4335','#fbbc04','#34a853','#ff6d00','#46bdc6','#9c27b0','#795548','#607d8b'];
 
@@ -1606,6 +1628,7 @@ function renderHist(){
   var empty=el('hist-empty'),list=el('hist-list');
   if(!list)return;
   list.innerHTML='';
+  renderTrend();
   var filtered=[];
   for(var i=0;i<h.length;i++){
     if(ST.histSeg==='cashflow'&&h[i].cashflow)filtered.push(h[i]);
@@ -1661,6 +1684,77 @@ function renderHist(){
       list.appendChild(card);
     })(filtered[i]);
   }
+}
+
+// 家計簿履歴のカテゴリ別金額推移（棒グラフ）
+function renderTrend(){
+  var card=el('trend-card'),sel=el('trend-cat-sel'),svg=el('trend-svg'),cap=el('trend-cap');
+  if(!card||!sel||!svg)return;
+  var h=getHistory(),months=[];
+  for(var i=0;i<h.length;i++)if(h[i].kakeibo&&h[i].kakeibo.txns&&h[i].kakeibo.txns.length)months.push(h[i]);
+  if(ST.histSeg!=='kakeibo'||!months.length){card.classList.add('hidden');return;}
+  card.classList.remove('hidden');
+  months.sort(function(a,b){return a.yearMonth<b.yearMonth?-1:a.yearMonth>b.yearMonth?1:0;});
+  // 月ごとのカテゴリ別合計を集計
+  var set=getSettings(),rows=[],catTot={};
+  for(var i=0;i<months.length;i++){
+    var cats=summarize(months[i].kakeibo.txns,set.husbandAmexName),m={},all=0;
+    for(var j=0;j<cats.length;j++){
+      m[cats[j].name]=cats[j].total;all+=cats[j].total;
+      catTot[cats[j].name]=(catTot[cats[j].name]||0)+cats[j].total;
+    }
+    rows.push({ym:months[i].yearMonth,cats:m,all:all});
+  }
+  // 選択肢：全体合計＋累計金額の大きい順にカテゴリ
+  var names=[];for(var k in catTot)names.push(k);
+  names.sort(function(a,b){return catTot[b]-catTot[a];});
+  var cur=ST.trendCat||'';
+  if(cur&&!catTot.hasOwnProperty(cur))cur='';
+  ST.trendCat=cur;
+  sel.innerHTML='';
+  var o0=document.createElement('option');o0.value='';o0.textContent='全体合計';sel.appendChild(o0);
+  for(var i=0;i<names.length;i++){var o=document.createElement('option');o.value=names[i];o.textContent=names[i];sel.appendChild(o);}
+  sel.value=cur;
+  var vals=[];
+  for(var i=0;i<rows.length;i++)vals.push(Math.max(0,cur?(rows[i].cats[cur]||0):rows[i].all));
+  // 描画
+  var NS='http://www.w3.org/2000/svg';
+  function mk(tag,attrs,txt){var e=document.createElementNS(NS,tag);for(var a in attrs)e.setAttribute(a,attrs[a]);if(txt!==undefined)e.textContent=txt;return e;}
+  function man(v){return v>=10000?(Math.round(v/1000)/10)+'万':Math.round(v).toLocaleString();}
+  svg.innerHTML='';
+  var W=320,H=180,L=40,R=8,T=16,B=28,pw=W-L-R,ph=H-T-B;
+  var max=0;for(var i=0;i<vals.length;i++)if(vals[i]>max)max=vals[i];
+  // 目盛りをきりの良い値に
+  var step=1;if(max>0){var raw=max/4,p=Math.pow(10,Math.floor(Math.log(raw)/Math.LN10)),n=raw/p;step=(n<=1?1:n<=2?2:n<=5?5:10)*p;}
+  var top=max>0?Math.ceil(max/step)*step:1;
+  for(var g=0;g<=top+step/2;g+=step){
+    var y=T+ph-(g/top)*ph;
+    svg.appendChild(mk('line',{x1:L,x2:W-R,y1:y,y2:y,stroke:'var(--border)','stroke-width':g===0?1:0.5}));
+    svg.appendChild(mk('text',{x:L-4,y:y,'text-anchor':'end','dominant-baseline':'middle',style:'font-size:9px;fill:var(--sub)'},man(g)));
+  }
+  var n=vals.length,slot=pw/n,bw=Math.min(28,slot*0.6),showVal=n<=8,lblEvery=Math.ceil(n/12);
+  for(var i=0;i<n;i++){
+    (function(i){
+      var cx=L+slot*i+slot/2,bh=(vals[i]/top)*ph,x=cx-bw/2,y=T+ph-bh,rr=Math.min(4,bw/2,bh);
+      // 上端のみ角丸の棒
+      var d='M'+x+' '+(T+ph)+' L'+x+' '+(y+rr)+' Q'+x+' '+y+' '+(x+rr)+' '+y+' L'+(x+bw-rr)+' '+y+' Q'+(x+bw)+' '+y+' '+(x+bw)+' '+(y+rr)+' L'+(x+bw)+' '+(T+ph)+' Z';
+      var bar=mk('path',{d:d,fill:'var(--primary)'});
+      svg.appendChild(bar);
+      if(showVal&&vals[i]>0)svg.appendChild(mk('text',{x:cx,y:y-4,'text-anchor':'middle',style:'font-size:9px;fill:var(--text)'},man(vals[i])));
+      if(i%lblEvery===0||i===n-1){
+        var ym=rows[i].ym,lbl=(i===0||ym.slice(5)==='01')?ym.slice(2):ym.slice(5);
+        svg.appendChild(mk('text',{x:cx,y:H-12,'text-anchor':'middle',style:'font-size:9px;fill:var(--sub)'},lbl));
+      }
+      // タップ判定は棒より広い透明領域
+      var hit=mk('rect',{x:L+slot*i,y:T,width:slot,height:ph,fill:'transparent',style:'cursor:pointer'});
+      hit.addEventListener('click',function(){
+        var all=svg.querySelectorAll('path');for(var j=0;j<all.length;j++)all[j].setAttribute('opacity',j===i?'1':'0.45');
+        if(cap)cap.textContent=rows[i].ym+'　'+(cur||'全体合計')+'：'+yen(vals[i]);
+      });
+      svg.appendChild(hit);
+    })(i);
+  }
+  if(cap)cap.textContent=n?'棒をタップすると金額を表示':'';
 }
 
 function openSaveModal(type){
@@ -1735,6 +1829,8 @@ function initHistSeg(){
       });
     })(btns[i]);
   }
+  var tsel=el('trend-cat-sel');
+  if(tsel)tsel.addEventListener('change',function(){ST.trendCat=tsel.value;renderTrend();});
 }
 
 function renderCat(){
@@ -1743,6 +1839,11 @@ function renderCat(){
   if(saveWrap){
     if(ST.catMonth===null&&txns.length)saveWrap.classList.remove('hidden');
     else saveWrap.classList.add('hidden');
+  }
+  var recatWrap=el('cat-recat-wrap');
+  if(recatWrap){
+    if(ST.catMonth!==null&&txns.length)recatWrap.classList.remove('hidden');
+    else recatWrap.classList.add('hidden');
   }
   var empty=el('cat-empty');
   if(!txns.length){
@@ -1794,7 +1895,7 @@ function renderCat(){
       for(var j=0;j<shown.length;j++){
         (function(t){
           var src=t.source==='jcb'?'JCB':'Amex';
-          var editable=ST.catMonth===null;
+          var editable=true;
           var isRefund=t.amount<0;
           var di=document.createElement('div');di.className='ditem'+(isRefund?' refund':'');
           var amtLabel=isRefund?'<span class="chip refund-chip">払い戻し</span> '+yen(t.amount):yen(t.amount);
@@ -2006,6 +2107,22 @@ function initMonthSel(){
     }
     renderCat();
   });
+  // 履歴月の一括再分類（現在のカテゴリ・ルールで再判定）
+  var recat=el('btn-recat');
+  if(recat)recat.addEventListener('click',function(){
+    if(ST.catMonth===null)return;
+    var ym=ST.catMonth;
+    confirmDel(function(){
+      var txns=ST.catTxns,changed=0;
+      for(var i=0;i<txns.length;i++){
+        var nc=categorize(txns[i].description);
+        if(txns[i].category!==nc){txns[i].category=nc;changed++;}
+      }
+      updateKakeiboTxns(ym,txns);
+      renderCat();
+      toast(ym+' を再分類しました（'+changed+'件変更）');
+    },ym+' の明細を現在のルールで再分類します。手動で変更したカテゴリも上書きされます。よろしいですか？','再分類');
+  });
 }
 
 function updateMonthSel(){
@@ -2043,6 +2160,8 @@ function initCatEditModal(){
     }
     if(!newCat){toast('カテゴリを選択してください',true);return;}
     if(ST.cateditTxn)ST.cateditTxn.category=newCat;
+    // 履歴月を表示中なら即座に履歴へ反映
+    if(ST.catMonth!==null)updateKakeiboTxns(ST.catMonth,ST.catTxns);
     var chk=el('catedit-rule-chk');
     if(chk&&chk.checked){
       var kwEl=el('catedit-rule-kw');var kw=kwEl?kwEl.value.trim():'';
