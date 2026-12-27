@@ -961,12 +961,19 @@ function renderWdItems(bonusId){
   var bonuses=getBonuses(),bonus=null;
   for(var i=0;i<bonuses.length;i++)if(bonuses[i].id===bonusId){bonus=bonuses[i];break;}
   if(!bonus)return;
+  // 編集中の記録自身の額は使用済から除く
+  var own=null;
+  if(_wdEditId)for(var i=0;i<bonus.withdrawals.length;i++)if(bonus.withdrawals[i].id===_wdEditId){own=bonus.withdrawals[i];break;}
   for(var i=0;i<bonus.allocations.length;i++){
     (function(alloc){
+      var base=(alloc.amount||0)-bonusAllocUsed(bonus,alloc.name);
+      if(own)for(var j=0;j<own.items.length;j++)if(own.items[j].name===alloc.name)base+=own.items[j].amount||0;
       var row=document.createElement('div');row.className='bwithdraw-row';
       var lbl=document.createElement('label');lbl.textContent=alloc.name;
+      var rem=document.createElement('span');rem.className='wd-rem';rem.style.cssText='display:block;font-size:11px';
+      lbl.appendChild(rem);
       var inp=document.createElement('input');inp.type='number';inp.min='0';inp.placeholder='0';
-      inp.setAttribute('data-alloc',alloc.name);
+      inp.setAttribute('data-alloc',alloc.name);inp.setAttribute('data-base',base);
       inp.addEventListener('input',function(){updateWdTotal();});
       row.appendChild(lbl);row.appendChild(inp);
       list.appendChild(row);
@@ -998,7 +1005,17 @@ function updateWdTotal(){
     else oe.classList.add('hidden');
   }
   var inputs=document.querySelectorAll('#wd-items input[type=number]');
-  var sum=0;for(var i=0;i<inputs.length;i++)sum+=parseInt(inputs[i].value)||0;
+  var sum=0;
+  for(var i=0;i<inputs.length;i++){
+    var v=parseInt(inputs[i].value)||0;sum+=v;
+    // 用途ごとの残り（予算−使用済）と入力後の残り
+    var base=parseInt(inputs[i].getAttribute('data-base'))||0,after=base-v;
+    var rs=inputs[i].parentNode.querySelector('.wd-rem');
+    if(rs){
+      rs.textContent='残 '+base.toLocaleString()+(v?' → '+after.toLocaleString():'')+'円';
+      rs.style.color=after<0?'var(--danger)':'var(--sub)';
+    }
+  }
   var remain=target-sum;
   var se=el('wd-sum');if(se)se.textContent=sum.toLocaleString();
   var te=el('wd-target');if(te)te.textContent=target.toLocaleString();
