@@ -1,4 +1,4 @@
-var CACHE = 'kakeibo-v32';
+var CACHE = 'kakeibo-v33';
 var ASSETS = [
   './index.html',
   './manifest.json',

@@ -621,8 +621,9 @@ body{height:100%;font-family:Meiryo,'Hiragino Kaku Gothic ProN',sans-serif;font-
       <input type="number" id="wd-invest" min="0" placeholder="0" readonly style="background:var(--bg);color:var(--sub)">
     </div>
     <p class="stitle" style="margin-top:8px;margin-bottom:8px">充当内訳</p>
+    <p id="wd-other" class="hidden" style="font-size:12px;color:var(--sub);margin-bottom:8px"></p>
     <div id="wd-items"></div>
-    <div class="bwtotal">合計 <span id="wd-sum" style="font-weight:600">0</span> / <span id="wd-target">0</span>円　残り <span id="wd-remain" style="font-weight:600">0</span>円</div>
+    <div class="bwtotal">合計 <span id="wd-sum" style="font-weight:600">0</span> / <span id="wd-target">0</span>円　残り <span id="wd-remain" style="font-weight:600">0</span>円<span id="wd-remain-note"></span></div>
     <div class="field" style="margin-top:10px">
       <label>コメント（任意）</label>
       <input type="text" id="wd-comment" placeholder="">
@@ -684,7 +685,28 @@ function renderBonusList(){
   var bonuses=getBonuses();
   if(!bonuses.length){if(empty)empty.classList.remove('hidden');return;}
   if(empty)empty.classList.add('hidden');
+  var warn=buildWdWarn(bonuses);if(warn)list.appendChild(warn);
   for(var i=0;i<bonuses.length;i++)list.appendChild(buildBonusCard(bonuses[i]));
+}
+// 記録のある月で、全ボーナスの充当合計が投資引き出し額と一致しない月を注意表示
+function buildWdWarn(bonuses){
+  var used={};
+  for(var i=0;i<bonuses.length;i++)for(var j=0;j<bonuses[i].withdrawals.length;j++){
+    var w=bonuses[i].withdrawals[j];used[w.ym]=(used[w.ym]||0)+(w.total||0);
+  }
+  var h=getHistory(),lines=[];
+  for(var i=0;i<h.length;i++){
+    var ym=h[i].yearMonth;
+    if(!used.hasOwnProperty(ym)||!h[i].cashflow||!h[i].cashflow.result)continue;
+    var diff=(h[i].cashflow.result.investOut||0)-used[ym];
+    if(diff>0)lines.push(ym+' 未充当 '+yen(diff));
+    else if(diff<0)lines.push(ym+' 充当超過 '+yen(-diff));
+  }
+  if(!lines.length)return null;
+  lines.sort();
+  var d=document.createElement('div');d.className='card';
+  d.innerHTML='<div class="cb" style="font-size:13px;color:var(--danger)"><b>投資引き出し額と充当が合っていない月</b><br>'+lines.map(esc).join('<br>')+'</div>';
+  return d;
 }
 
 function buildBonusCard(bonus){
@@ -952,14 +974,36 @@ function renderWdItems(bonusId){
   }
 }
 
+// 指定月の他ボーナスでの充当済み合計（excludeIdのボーナスは除く）
+function wdOtherUsed(ym,excludeId){
+  var arr=getBonuses(),sum=0,labels=[];
+  for(var i=0;i<arr.length;i++){
+    if(arr[i].id===excludeId)continue;
+    for(var j=0;j<arr[i].withdrawals.length;j++){
+      var w=arr[i].withdrawals[j];
+      if(w.ym===ym){sum+=w.total||0;labels.push(arr[i].label);}
+    }
+  }
+  return{sum:sum,labels:labels};
+}
 function updateWdTotal(){
-  var target=parseInt((el('wd-invest')||{}).value)||0;
+  var invest=parseInt((el('wd-invest')||{}).value)||0;
+  var ym=((el('wd-ym')||{}).value||'');
+  var other=ym?wdOtherUsed(ym,_wdBonusId):{sum:0,labels:[]};
+  // このボーナスで充当できる上限 = 投資引き出し額 − 他ボーナスの充当済み
+  var target=Math.max(0,invest-other.sum);
+  var oe=el('wd-other');
+  if(oe){
+    if(other.sum>0){oe.textContent='他のボーナスで記録済 '+other.sum.toLocaleString()+'円（'+other.labels.join('、')+'）→ このボーナスで充当できるのは '+target.toLocaleString()+'円まで';oe.classList.remove('hidden');}
+    else oe.classList.add('hidden');
+  }
   var inputs=document.querySelectorAll('#wd-items input[type=number]');
   var sum=0;for(var i=0;i<inputs.length;i++)sum+=parseInt(inputs[i].value)||0;
   var remain=target-sum;
   var se=el('wd-sum');if(se)se.textContent=sum.toLocaleString();
   var te=el('wd-target');if(te)te.textContent=target.toLocaleString();
-  var re=el('wd-remain');if(re){re.textContent=remain.toLocaleString();re.style.color=remain!==0?'var(--danger)':'var(--success)';}
+  var re=el('wd-remain');if(re){re.textContent=remain.toLocaleString();re.style.color=remain<0?'var(--danger)':remain>0?'var(--sub)':'var(--success)';}
+  var rn=el('wd-remain-note');if(rn)rn.textContent=remain>0?'（他のボーナスで充当）':remain<0?'（超過）':'';
 }
 
 function initBonus(){
@@ -1014,7 +1058,7 @@ function initBonus(){
     if(!_wdBonusId)return;
     var ym=((el('wd-ym')||{}).value||'');
     if(!ym){toast('年月を選択してください',true);return;}
-    var total=parseInt((el('wd-invest')||{}).value)||0;
+    var invest=parseInt((el('wd-invest')||{}).value)||0;
     var inputs=document.querySelectorAll('#wd-items input[type=number]');
     var items=[],sum=0;
     for(var i=0;i<inputs.length;i++){
@@ -1022,7 +1066,11 @@ function initBonus(){
       items.push({name:inputs[i].getAttribute('data-alloc'),amount:amt});
       sum+=amt;
     }
-    if(sum!==total){toast('充当合計が投資引き出し額と一致しません',true);return;}
+    // 全ボーナス合計で投資引き出し額を超えないこと（不足分は他ボーナスで充当可）
+    var cap=Math.max(0,invest-wdOtherUsed(ym,_wdBonusId).sum);
+    if(sum>cap){toast('充当合計がこの月の残り（'+cap.toLocaleString()+'円）を超えています',true);return;}
+    // total はこのボーナスで充当した額
+    var total=sum;
     var comment=(el('wd-comment')||{}).value||'';
     var arr=getBonuses();
     for(var i=0;i<arr.length;i++){
